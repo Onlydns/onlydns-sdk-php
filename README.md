@@ -123,3 +123,9 @@ $client->disableDnssec('my-new-domain.com');
 ## License
 
 MIT License.
+
+## Links
+
+- [Source code](https://github.com/Onlydns/onlydns-sdk-php)
+- [Report a problem](https://github.com/Onlydns/onlydns-sdk-php/issues)
+- [Website](https://www.onlydns.com)
