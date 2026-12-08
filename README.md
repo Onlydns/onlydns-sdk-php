@@ -10,7 +10,7 @@ composer require onlydns/onlydns-sdk
 
 ## Features
 
-- **PHP 8.1+ Native**: Strongly typed properties, Enums (`RecordType`, `TsigAlgorithm`), and strict types.
+- **PHP 8.2+ Native**: Strongly typed properties, Enums (`RecordType`, `TsigAlgorithm`, `StatsStep`), readonly classes, and strict types.
 - **High-Level Atomic Helpers**: Simplify record updates via `addRecord()`, `removeRecord()`, `updateRecord()`, and `findRecords()`.
 - **Zero Heavy Dependencies**: Uses standard PHP extensions (`ext-curl` and `ext-json`) with no framework coupling.
 - **Environment Auto-Configuration**: Automatically resolves bearer tokens from `ONLYDNS_API_TOKEN`.
@@ -120,6 +120,45 @@ $client->enableDnssec('my-new-domain.com');
 $client->disableDnssec('my-new-domain.com');
 ```
 
+## DNS Statistics & Traffic Spikes
+
+```php
+use OnlyDNS\Models\StatsStep;
+
+// 1. Fetch traffic time series by response code bucket
+$traffic = $client->getStatsTraffic(
+    domainName: 'example.com',
+    from: '2026-12-03T00:00:00Z',
+    to: '2026-12-03T23:59:59Z',
+    step: StatsStep::STEP_1H,
+    includeReferrals: false
+);
+foreach ($traffic as $point) {
+    echo "{$point->time}: {$point->queries} queries (noerror: {$point->noerror}, nxdomain: {$point->nxdomain})\n";
+}
+
+// 2. Query distribution by record type and response code
+$qtypes = $client->getStatsQtypes('example.com');
+$rcodes = $client->getStatsRcodes('example.com');
+
+// 3. Top queried subdomains and subdomain time series
+$subdomains = $client->getStatsSubdomains('example.com', limit: 10);
+$subdomainSeries = $client->getStatsSubdomainSeries('example.com', subdomains: ['www', '@'], step: '5m');
+
+// 4. Investigate NXDOMAIN query floods
+$nxdomains = $client->getStatsNxdomain('example.com', limit: 20);
+
+// 5. Geographical metrics and country time series
+$countries = $client->getStatsCountries('example.com', limit: 10);
+$countrySeries = $client->getStatsCountrySeries('example.com', top: 5, step: '1h');
+
+// 6. Monitor account-wide traffic spikes (>= 3x 7-day median baseline)
+$spikes = $client->getTrafficSpikes();
+foreach ($spikes as $spike) {
+    echo "Spike in {$spike->zone}: ratio {$spike->ratio}x (recent: {$spike->recentQueries}, baseline: {$spike->baselineQueries})\n";
+}
+```
+
 ## License
 
 MIT License.
@@ -129,3 +168,4 @@ MIT License.
 - [Source code](https://github.com/Onlydns/onlydns-sdk-php)
 - [Report a problem](https://github.com/Onlydns/onlydns-sdk-php/issues)
 - [Website](https://www.onlydns.com)
+ 

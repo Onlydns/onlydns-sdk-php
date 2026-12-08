@@ -13,12 +13,22 @@ use OnlyDNS\Models\DNSRecord;
 use OnlyDNS\Models\DNSSECStatus;
 use OnlyDNS\Models\DomainTsigPermissions;
 use OnlyDNS\Models\RecordType;
+use OnlyDNS\Models\StatsCountryPoint;
+use OnlyDNS\Models\StatsCountryRow;
+use OnlyDNS\Models\StatsNxdomainRow;
+use OnlyDNS\Models\StatsQtypeRow;
+use OnlyDNS\Models\StatsRcodeRow;
+use OnlyDNS\Models\StatsSpikeRow;
+use OnlyDNS\Models\StatsStep;
+use OnlyDNS\Models\StatsSubdomainPoint;
+use OnlyDNS\Models\StatsSubdomainRow;
+use OnlyDNS\Models\StatsTrafficPoint;
 use OnlyDNS\Models\TsigAlgorithm;
 use OnlyDNS\Models\TsigKey;
 
 class OnlyDNSClient
 {
-    public const VERSION = '1.0.2';
+    public const VERSION = '1.1.0';
     public const DEFAULT_BASE_URL = 'https://api.onlydns.com/v1';
 
     private readonly string $apiToken;
@@ -781,6 +791,346 @@ class OnlyDNSClient
         }
         $res = $this->request('POST', '/account/oidc/test', [], $body);
         return is_array($res) ? $res : [];
+    }
+
+    // -------------------------------------------------------------------------
+    // DNS Statistics & Traffic Spikes API
+    // -------------------------------------------------------------------------
+
+    /**
+     * Retrieve traffic time series for a zone, split by response code bucket.
+     *
+     * @param string $domainName
+     * @param string|null $from
+     * @param string|null $to
+     * @param StatsStep|string|null $step
+     * @param bool|null $includeReferrals
+     * @return array<StatsTrafficPoint>
+     */
+    public function getStatsTraffic(
+        string $domainName,
+        ?string $from = null,
+        ?string $to = null,
+        StatsStep|string|null $step = null,
+        ?bool $includeReferrals = null
+    ): array {
+        $clean = strtolower(rtrim(trim($domainName), '.'));
+        $encoded = rawurlencode($clean);
+        $params = [];
+        if ($from !== null) {
+            $params['from'] = $from;
+        }
+        if ($to !== null) {
+            $params['to'] = $to;
+        }
+        if ($step !== null) {
+            $params['step'] = $step instanceof StatsStep ? $step->value : (string) $step;
+        }
+        if ($includeReferrals !== null) {
+            $params['includeReferrals'] = $includeReferrals ? 'true' : 'false';
+        }
+
+        $res = $this->request('GET', "/dns/{$encoded}/stats/traffic", $params);
+        if (!is_array($res)) {
+            return [];
+        }
+
+        return array_map(fn($item) => StatsTrafficPoint::fromArray(is_array($item) ? $item : []), $res);
+    }
+
+    /**
+     * Retrieve query distribution by DNS query type (RR type) for a zone.
+     *
+     * @param string $domainName
+     * @param string|null $from
+     * @param string|null $to
+     * @param bool|null $includeReferrals
+     * @return array<StatsQtypeRow>
+     */
+    public function getStatsQtypes(
+        string $domainName,
+        ?string $from = null,
+        ?string $to = null,
+        ?bool $includeReferrals = null
+    ): array {
+        $clean = strtolower(rtrim(trim($domainName), '.'));
+        $encoded = rawurlencode($clean);
+        $params = [];
+        if ($from !== null) {
+            $params['from'] = $from;
+        }
+        if ($to !== null) {
+            $params['to'] = $to;
+        }
+        if ($includeReferrals !== null) {
+            $params['includeReferrals'] = $includeReferrals ? 'true' : 'false';
+        }
+
+        $res = $this->request('GET', "/dns/{$encoded}/stats/qtypes", $params);
+        if (!is_array($res)) {
+            return [];
+        }
+
+        return array_map(fn($item) => StatsQtypeRow::fromArray(is_array($item) ? $item : []), $res);
+    }
+
+    /**
+     * Retrieve query distribution by DNS response code (RCODE) for a zone.
+     *
+     * @param string $domainName
+     * @param string|null $from
+     * @param string|null $to
+     * @param bool|null $includeReferrals
+     * @return array<StatsRcodeRow>
+     */
+    public function getStatsRcodes(
+        string $domainName,
+        ?string $from = null,
+        ?string $to = null,
+        ?bool $includeReferrals = null
+    ): array {
+        $clean = strtolower(rtrim(trim($domainName), '.'));
+        $encoded = rawurlencode($clean);
+        $params = [];
+        if ($from !== null) {
+            $params['from'] = $from;
+        }
+        if ($to !== null) {
+            $params['to'] = $to;
+        }
+        if ($includeReferrals !== null) {
+            $params['includeReferrals'] = $includeReferrals ? 'true' : 'false';
+        }
+
+        $res = $this->request('GET', "/dns/{$encoded}/stats/rcodes", $params);
+        if (!is_array($res)) {
+            return [];
+        }
+
+        return array_map(fn($item) => StatsRcodeRow::fromArray(is_array($item) ? $item : []), $res);
+    }
+
+    /**
+     * Retrieve top queried subdomains with NXDOMAIN counts for a zone.
+     *
+     * @param string $domainName
+     * @param string|null $from
+     * @param string|null $to
+     * @param int|null $limit
+     * @param bool|null $includeReferrals
+     * @return array<StatsSubdomainRow>
+     */
+    public function getStatsSubdomains(
+        string $domainName,
+        ?string $from = null,
+        ?string $to = null,
+        ?int $limit = null,
+        ?bool $includeReferrals = null
+    ): array {
+        $clean = strtolower(rtrim(trim($domainName), '.'));
+        $encoded = rawurlencode($clean);
+        $params = [];
+        if ($from !== null) {
+            $params['from'] = $from;
+        }
+        if ($to !== null) {
+            $params['to'] = $to;
+        }
+        if ($limit !== null) {
+            $params['limit'] = $limit;
+        }
+        if ($includeReferrals !== null) {
+            $params['includeReferrals'] = $includeReferrals ? 'true' : 'false';
+        }
+
+        $res = $this->request('GET', "/dns/{$encoded}/stats/subdomains", $params);
+        if (!is_array($res)) {
+            return [];
+        }
+
+        return array_map(fn($item) => StatsSubdomainRow::fromArray(is_array($item) ? $item : []), $res);
+    }
+
+    /**
+     * Retrieve traffic time series for selected subdomains of a zone.
+     *
+     * @param string $domainName
+     * @param array<string>|string $subdomains
+     * @param string|null $from
+     * @param string|null $to
+     * @param StatsStep|string|null $step
+     * @param bool|null $includeReferrals
+     * @return array<StatsSubdomainPoint>
+     */
+    public function getStatsSubdomainSeries(
+        string $domainName,
+        array|string $subdomains,
+        ?string $from = null,
+        ?string $to = null,
+        StatsStep|string|null $step = null,
+        ?bool $includeReferrals = null
+    ): array {
+        $clean = strtolower(rtrim(trim($domainName), '.'));
+        $encoded = rawurlencode($clean);
+        $subStr = is_array($subdomains) ? implode(',', $subdomains) : (string) $subdomains;
+        $params = ['subdomains' => $subStr];
+        if ($from !== null) {
+            $params['from'] = $from;
+        }
+        if ($to !== null) {
+            $params['to'] = $to;
+        }
+        if ($step !== null) {
+            $params['step'] = $step instanceof StatsStep ? $step->value : (string) $step;
+        }
+        if ($includeReferrals !== null) {
+            $params['includeReferrals'] = $includeReferrals ? 'true' : 'false';
+        }
+
+        $res = $this->request('GET', "/dns/{$encoded}/stats/subdomains/series", $params);
+        if (!is_array($res)) {
+            return [];
+        }
+
+        return array_map(fn($item) => StatsSubdomainPoint::fromArray(is_array($item) ? $item : []), $res);
+    }
+
+    /**
+     * Retrieve top queried non-existent domain names for a zone.
+     *
+     * @param string $domainName
+     * @param string|null $from
+     * @param string|null $to
+     * @param int|null $limit
+     * @return array<StatsNxdomainRow>
+     */
+    public function getStatsNxdomain(
+        string $domainName,
+        ?string $from = null,
+        ?string $to = null,
+        ?int $limit = null
+    ): array {
+        $clean = strtolower(rtrim(trim($domainName), '.'));
+        $encoded = rawurlencode($clean);
+        $params = [];
+        if ($from !== null) {
+            $params['from'] = $from;
+        }
+        if ($to !== null) {
+            $params['to'] = $to;
+        }
+        if ($limit !== null) {
+            $params['limit'] = $limit;
+        }
+
+        $res = $this->request('GET', "/dns/{$encoded}/stats/nxdomain", $params);
+        if (!is_array($res)) {
+            return [];
+        }
+
+        return array_map(fn($item) => StatsNxdomainRow::fromArray(is_array($item) ? $item : []), $res);
+    }
+
+    /**
+     * Retrieve query distribution by client/resolver country for a zone.
+     *
+     * @param string $domainName
+     * @param string|null $from
+     * @param string|null $to
+     * @param int|null $limit
+     * @param bool|null $includeReferrals
+     * @return array<StatsCountryRow>
+     */
+    public function getStatsCountries(
+        string $domainName,
+        ?string $from = null,
+        ?string $to = null,
+        ?int $limit = null,
+        ?bool $includeReferrals = null
+    ): array {
+        $clean = strtolower(rtrim(trim($domainName), '.'));
+        $encoded = rawurlencode($clean);
+        $params = [];
+        if ($from !== null) {
+            $params['from'] = $from;
+        }
+        if ($to !== null) {
+            $params['to'] = $to;
+        }
+        if ($limit !== null) {
+            $params['limit'] = $limit;
+        }
+        if ($includeReferrals !== null) {
+            $params['includeReferrals'] = $includeReferrals ? 'true' : 'false';
+        }
+
+        $res = $this->request('GET', "/dns/{$encoded}/stats/countries", $params);
+        if (!is_array($res)) {
+            return [];
+        }
+
+        return array_map(fn($item) => StatsCountryRow::fromArray(is_array($item) ? $item : []), $res);
+    }
+
+    /**
+     * Retrieve traffic time series for top countries for a zone.
+     *
+     * @param string $domainName
+     * @param string|null $from
+     * @param string|null $to
+     * @param StatsStep|string|null $step
+     * @param int|null $top
+     * @param bool|null $includeReferrals
+     * @return array<StatsCountryPoint>
+     */
+    public function getStatsCountrySeries(
+        string $domainName,
+        ?string $from = null,
+        ?string $to = null,
+        StatsStep|string|null $step = null,
+        ?int $top = null,
+        ?bool $includeReferrals = null
+    ): array {
+        $clean = strtolower(rtrim(trim($domainName), '.'));
+        $encoded = rawurlencode($clean);
+        $params = [];
+        if ($from !== null) {
+            $params['from'] = $from;
+        }
+        if ($to !== null) {
+            $params['to'] = $to;
+        }
+        if ($step !== null) {
+            $params['step'] = $step instanceof StatsStep ? $step->value : (string) $step;
+        }
+        if ($top !== null) {
+            $params['top'] = $top;
+        }
+        if ($includeReferrals !== null) {
+            $params['includeReferrals'] = $includeReferrals ? 'true' : 'false';
+        }
+
+        $res = $this->request('GET', "/dns/{$encoded}/stats/countries/series", $params);
+        if (!is_array($res)) {
+            return [];
+        }
+
+        return array_map(fn($item) => StatsCountryPoint::fromArray(is_array($item) ? $item : []), $res);
+    }
+
+    /**
+     * Retrieve zones exhibiting unusual traffic surges across all zones in the account.
+     *
+     * @return array<StatsSpikeRow>
+     */
+    public function getTrafficSpikes(): array
+    {
+        $res = $this->request('GET', '/dns/spikeStats');
+        if (!is_array($res)) {
+            return [];
+        }
+
+        return array_map(fn($item) => StatsSpikeRow::fromArray(is_array($item) ? $item : []), $res);
     }
 
     // -------------------------------------------------------------------------

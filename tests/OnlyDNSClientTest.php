@@ -18,6 +18,16 @@ require_once __DIR__ . '/../src/Models/DNSSECStatus.php';
 require_once __DIR__ . '/../src/Models/DNSRecord.php';
 require_once __DIR__ . '/../src/Models/TsigKey.php';
 require_once __DIR__ . '/../src/Models/DomainTsigPermissions.php';
+require_once __DIR__ . '/../src/Models/StatsStep.php';
+require_once __DIR__ . '/../src/Models/StatsTrafficPoint.php';
+require_once __DIR__ . '/../src/Models/StatsQtypeRow.php';
+require_once __DIR__ . '/../src/Models/StatsRcodeRow.php';
+require_once __DIR__ . '/../src/Models/StatsSubdomainRow.php';
+require_once __DIR__ . '/../src/Models/StatsSubdomainPoint.php';
+require_once __DIR__ . '/../src/Models/StatsNxdomainRow.php';
+require_once __DIR__ . '/../src/Models/StatsCountryRow.php';
+require_once __DIR__ . '/../src/Models/StatsCountryPoint.php';
+require_once __DIR__ . '/../src/Models/StatsSpikeRow.php';
 require_once __DIR__ . '/../src/OnlyDNSClient.php';
 
 use OnlyDNS\Exceptions\AuthenticationException;
@@ -26,6 +36,16 @@ use OnlyDNS\Models\DNSSECKeyAlgorithm;
 use OnlyDNS\Models\DNSSECKeyDigestType;
 use OnlyDNS\Models\DNSSECStatus;
 use OnlyDNS\Models\RecordType;
+use OnlyDNS\Models\StatsCountryPoint;
+use OnlyDNS\Models\StatsCountryRow;
+use OnlyDNS\Models\StatsNxdomainRow;
+use OnlyDNS\Models\StatsQtypeRow;
+use OnlyDNS\Models\StatsRcodeRow;
+use OnlyDNS\Models\StatsSpikeRow;
+use OnlyDNS\Models\StatsStep;
+use OnlyDNS\Models\StatsSubdomainPoint;
+use OnlyDNS\Models\StatsSubdomainRow;
+use OnlyDNS\Models\StatsTrafficPoint;
 use OnlyDNS\Models\TsigAlgorithm;
 use OnlyDNS\OnlyDNSClient;
 
@@ -302,6 +322,137 @@ function runTests(): void
     assert($delOidc['success'] === true);
 
     echo "  [OK] Account and OIDC operations\n";
+
+    // 9. Test Statistics operations
+    $client = new MockOnlyDNSClient('test_token');
+
+    // 9a. getStatsTraffic
+    $client->queueResponse([
+        [
+            'time' => '2026-12-03T14:00:00Z',
+            'queries' => 61234,
+            'noerror' => 57012,
+            'nxdomain' => 3981,
+            'otherRcode' => 241,
+            'responseBytes' => 8712233,
+        ],
+    ]);
+    $traffic = $client->getStatsTraffic(
+        'EXAMPLE.COM.',
+        from: '2026-12-03T00:00:00Z',
+        to: '2026-12-03T23:59:59Z',
+        step: StatsStep::STEP_1H,
+        includeReferrals: false
+    );
+    assert(count($traffic) === 1);
+    assert($traffic[0] instanceof StatsTrafficPoint);
+    assert($traffic[0]->queries === 61234);
+    assert($traffic[0]->responseBytes === 8712233);
+    assert($client->recordedRequests[0]['path'] === '/dns/example.com/stats/traffic');
+    assert($client->recordedRequests[0]['params']['step'] === '1h');
+    assert($client->recordedRequests[0]['params']['includeReferrals'] === 'false');
+
+    // 9b. getStatsQtypes
+    $client->queueResponse([
+        ['qtype' => 1, 'queries' => 40000],
+        ['qtype' => 28, 'queries' => 20000],
+    ]);
+    $qtypes = $client->getStatsQtypes('example.com', includeReferrals: true);
+    assert(count($qtypes) === 2);
+    assert($qtypes[0]->qtype === 1);
+    assert($qtypes[0]->queries === 40000);
+    assert($client->recordedRequests[1]['path'] === '/dns/example.com/stats/qtypes');
+    assert($client->recordedRequests[1]['params']['includeReferrals'] === 'true');
+
+    // 9c. getStatsRcodes
+    $client->queueResponse([
+        ['rcode' => 0, 'queries' => 57012],
+        ['rcode' => 3, 'queries' => 3981],
+    ]);
+    $rcodes = $client->getStatsRcodes('example.com');
+    assert(count($rcodes) === 2);
+    assert($rcodes[0]->rcode === 0);
+    assert($rcodes[0]->queries === 57012);
+    assert($client->recordedRequests[2]['path'] === '/dns/example.com/stats/rcodes');
+
+    // 9d. getStatsSubdomains
+    $client->queueResponse([
+        ['subdomain' => 'www', 'queries' => 25000, 'nxdomain' => 0],
+        ['subdomain' => '@', 'queries' => 15000, 'nxdomain' => 10],
+    ]);
+    $subdomains = $client->getStatsSubdomains('example.com', limit: 10);
+    assert(count($subdomains) === 2);
+    assert($subdomains[0]->subdomain === 'www');
+    assert($client->recordedRequests[3]['path'] === '/dns/example.com/stats/subdomains');
+    assert($client->recordedRequests[3]['params']['limit'] === 10);
+
+    // 9e. getStatsSubdomainSeries
+    $client->queueResponse([
+        ['time' => '2026-12-03T14:00:00Z', 'subdomain' => 'www', 'queries' => 25000],
+        ['time' => '2026-12-03T14:00:00Z', 'subdomain' => '@', 'queries' => 15000],
+    ]);
+    $subSeries = $client->getStatsSubdomainSeries('example.com', ['www', '@', 'shop'], step: '5m');
+    assert(count($subSeries) === 2);
+    assert($subSeries[0]->subdomain === 'www');
+    assert($client->recordedRequests[4]['path'] === '/dns/example.com/stats/subdomains/series');
+    assert($client->recordedRequests[4]['params']['subdomains'] === 'www,@,shop');
+    assert($client->recordedRequests[4]['params']['step'] === '5m');
+
+    // 9f. getStatsNxdomain
+    $client->queueResponse([
+        ['name' => 'rand123.example.com', 'queries' => 500],
+    ]);
+    $nxdomain = $client->getStatsNxdomain('example.com', limit: 5);
+    assert(count($nxdomain) === 1);
+    assert($nxdomain[0]->name === 'rand123.example.com');
+    assert($client->recordedRequests[5]['path'] === '/dns/example.com/stats/nxdomain');
+    assert($client->recordedRequests[5]['params']['limit'] === 5);
+
+    // 9g. getStatsCountries
+    $client->queueResponse([
+        ['country' => 'US', 'queries' => 30000, 'nxdomain' => 1200],
+        ['country' => 'DE', 'queries' => 10000, 'nxdomain' => 300],
+    ]);
+    $countries = $client->getStatsCountries('example.com', limit: 20);
+    assert(count($countries) === 2);
+    assert($countries[0]->country === 'US');
+    assert($client->recordedRequests[6]['path'] === '/dns/example.com/stats/countries');
+    assert($client->recordedRequests[6]['params']['limit'] === 20);
+
+    // 9h. getStatsCountrySeries
+    $client->queueResponse([
+        ['time' => '2026-12-03T14:00:00Z', 'country' => 'US', 'queries' => 30000],
+        ['time' => '2026-12-03T14:00:00Z', 'country' => 'DE', 'queries' => 10000],
+    ]);
+    $cSeries = $client->getStatsCountrySeries('example.com', top: 3, step: '15m');
+    assert(count($cSeries) === 2);
+    assert($cSeries[0]->country === 'US');
+    assert($client->recordedRequests[7]['path'] === '/dns/example.com/stats/countries/series');
+    assert($client->recordedRequests[7]['params']['top'] === 3);
+    assert($client->recordedRequests[7]['params']['step'] === '15m');
+
+    // 9i. getTrafficSpikes
+    $client->queueResponse([
+        [
+            'zone' => 'attacked-domain.com',
+            'recentQueries' => 150000,
+            'baselineQueries' => 5000,
+            'ratio' => 30.0,
+        ],
+    ]);
+    $spikes = $client->getTrafficSpikes();
+    assert(count($spikes) === 1);
+    assert($spikes[0]->zone === 'attacked-domain.com');
+    assert($spikes[0]->recentQueries === 150000);
+    assert($spikes[0]->ratio === 30.0);
+    assert($client->recordedRequests[8]['path'] === '/dns/spikeStats');
+
+    // 9j. getTrafficSpikes empty
+    $client->queueResponse([]);
+    $spikesEmpty = $client->getTrafficSpikes();
+    assert($spikesEmpty === []);
+
+    echo "  [OK] Statistics operations\n";
 
     echo "All PHP SDK tests passed successfully!\n";
 }
