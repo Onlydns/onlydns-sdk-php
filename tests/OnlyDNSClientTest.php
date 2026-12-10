@@ -28,9 +28,13 @@ require_once __DIR__ . '/../src/Models/StatsNxdomainRow.php';
 require_once __DIR__ . '/../src/Models/StatsCountryRow.php';
 require_once __DIR__ . '/../src/Models/StatsCountryPoint.php';
 require_once __DIR__ . '/../src/Models/StatsSpikeRow.php';
+require_once __DIR__ . '/../src/Models/DNSHistoryPoint.php';
+require_once __DIR__ . '/../src/Models/RecordSetChange.php';
+require_once __DIR__ . '/../src/Models/RecordDiff.php';
 require_once __DIR__ . '/../src/OnlyDNSClient.php';
 
 use OnlyDNS\Exceptions\AuthenticationException;
+use OnlyDNS\Models\DNSHistoryPoint;
 use OnlyDNS\Models\DNSRecord;
 use OnlyDNS\Models\DNSSECKeyAlgorithm;
 use OnlyDNS\Models\DNSSECKeyDigestType;
@@ -453,6 +457,61 @@ function runTests(): void
     assert($spikesEmpty === []);
 
     echo "  [OK] Statistics operations\n";
+
+    // 10. Zone history
+    $client = new MockOnlyDNSClient('test_token');
+    $id = '0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b';
+
+    $client->queueResponse([
+        ['historyId' => $id, 'serial' => 2026121001, 'createdAt' => '2026-12-10T08:00:00.000Z'],
+    ]);
+    $points = $client->listHistory('Example.COM.', 10, 5);
+    assert(count($points) === 1);
+    assert($points[0] instanceof DNSHistoryPoint);
+    assert($points[0]->historyId === $id);
+    assert($points[0]->serial === 2026121001);
+    assert($client->recordedRequests[0]['method'] === 'GET');
+    assert($client->recordedRequests[0]['path'] === '/dns/example.com/history');
+    assert($client->recordedRequests[0]['params'] === ['offset' => 10, 'limit' => 5]);
+
+    $client->queueResponse(null);
+    assert($client->listHistory('example.com') === []);
+
+    $client->queueResponse([
+        ['name' => 'www.example.com.', 'type' => 'A', 'ttl' => 300, 'records' => ['192.0.2.1']],
+    ]);
+    $hist = $client->getHistoryRecords('example.com', 'a/b');
+    assert(count($hist) === 1 && $hist[0] instanceof DNSRecord);
+    assert($hist[0]->type === RecordType::A);
+    assert($client->recordedRequests[2]['path'] === '/dns/example.com/history/a%2Fb/records');
+
+    $client->queueResponse(null);
+    $client->restoreHistory('example.com.', $id);
+    assert($client->recordedRequests[3]['method'] === 'POST');
+    assert($client->recordedRequests[3]['path'] === "/dns/example.com/history/{$id}/restore");
+    assert($client->recordedRequests[3]['body'] === null);
+
+    $before = [
+        new DNSRecord('example.com.', RecordType::MX, 3600, ['10 a.example.com.', '20 b.example.com.']),
+        new DNSRecord('www.example.com.', RecordType::A, 300, ['192.0.2.1']),
+        new DNSRecord('old.example.com.', RecordType::A, 300, ['192.0.2.9']),
+        ['name' => 'ttl.example.com.', 'type' => 'TXT', 'ttl' => 300, 'records' => ['"x"']],
+    ];
+    $after = [
+        new DNSRecord('EXAMPLE.COM', 'mx', 3600, ['20 b.example.com.', '10 a.example.com.']),
+        new DNSRecord('www.example.com.', RecordType::A, 300, ['192.0.2.2']),
+        new DNSRecord('new.example.com.', RecordType::AAAA, 300, ['2001:db8::1']),
+        new DNSRecord('ttl.example.com.', RecordType::TXT, 600, ['"x"']),
+    ];
+    $diff = OnlyDNSClient::diffRecords($before, $after);
+    assert(array_map(fn($r) => $r->name, $diff->added) === ['new.example.com.']);
+    assert(array_map(fn($r) => $r->name, $diff->removed) === ['old.example.com.']);
+    assert(array_map(fn($c) => $c->after->name, $diff->changed) === ['ttl.example.com.', 'www.example.com.']);
+    assert($diff->changed[1]->before->records === ['192.0.2.1']);
+    assert(OnlyDNSClient::diffRecords([], [])->isEmpty());
+    assert($diff->toArray()['added'][0]['type'] === 'AAAA');
+
+    echo "  [OK] Zone history operations\n";
 
     echo "All PHP SDK tests passed successfully!\n";
 }

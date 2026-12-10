@@ -9,9 +9,12 @@ use OnlyDNS\Exceptions\AuthenticationException;
 use OnlyDNS\Exceptions\NotFoundException;
 use OnlyDNS\Exceptions\OnlyDNSException;
 use OnlyDNS\Exceptions\ValidationException;
+use OnlyDNS\Models\DNSHistoryPoint;
 use OnlyDNS\Models\DNSRecord;
 use OnlyDNS\Models\DNSSECStatus;
 use OnlyDNS\Models\DomainTsigPermissions;
+use OnlyDNS\Models\RecordDiff;
+use OnlyDNS\Models\RecordSetChange;
 use OnlyDNS\Models\RecordType;
 use OnlyDNS\Models\StatsCountryPoint;
 use OnlyDNS\Models\StatsCountryRow;
@@ -28,7 +31,7 @@ use OnlyDNS\Models\TsigKey;
 
 class OnlyDNSClient
 {
-    public const VERSION = '1.1.0';
+    public const VERSION = '1.2.0';
     public const DEFAULT_BASE_URL = 'https://api.onlydns.com/v1';
 
     private readonly string $apiToken;
@@ -215,6 +218,138 @@ class OnlyDNSClient
 
         $encoded = rawurlencode($domainName);
         $this->request('PUT', "/dns/$encoded/records", [], $payload);
+    }
+
+    // -------------------------------------------------------------------------
+    // Zone History
+    // -------------------------------------------------------------------------
+
+    /**
+     * List the saved versions of a zone, newest first. A version is saved each
+     * time the zone's SOA serial changes. How many versions and how many days
+     * are available depends on the billing package.
+     *
+     * Throws ApiException with status 403 when the package includes no zone history.
+     *
+     * @param string $domainName
+     * @param int|null $offset
+     * @param int|null $limit Default 200, maximum 1000.
+     * @return array<DNSHistoryPoint>
+     */
+    public function listHistory(string $domainName, ?int $offset = null, ?int $limit = null): array
+    {
+        $encoded = rawurlencode(strtolower(rtrim(trim($domainName), '.')));
+        $res = $this->request('GET', "/dns/{$encoded}/history", ['offset' => $offset, 'limit' => $limit]);
+        if (!is_array($res)) {
+            return [];
+        }
+
+        return array_map(fn($item) => DNSHistoryPoint::fromArray(is_array($item) ? $item : []), $res);
+    }
+
+    /**
+     * Get the records of a saved zone version, in the same form as getRecords(),
+     * so the two can be compared with diffRecords().
+     *
+     * @param string $domainName
+     * @param string $historyId
+     * @return array<DNSRecord>
+     */
+    public function getHistoryRecords(string $domainName, string $historyId): array
+    {
+        $encoded = rawurlencode(strtolower(rtrim(trim($domainName), '.')));
+        $id = rawurlencode($historyId);
+        $res = $this->request('GET', "/dns/{$encoded}/history/{$id}/records");
+        if (!is_array($res)) {
+            return [];
+        }
+
+        $records = [];
+        foreach ($res as $item) {
+            if (is_array($item)) {
+                $records[] = DNSRecord::fromArray($item);
+            }
+        }
+        return $records;
+    }
+
+    /**
+     * Replace the zone's current records with those of a saved version.
+     * The restore is itself saved as a new version, so it can be undone.
+     * Never blocked by the daily change limit. Requires the records:write scope.
+     *
+     * Throws ApiException with status 403 (outside the package limits, suspended
+     * account or missing scope) or 409 (the version has no records).
+     *
+     * @param string $domainName
+     * @param string $historyId
+     * @return void
+     */
+    public function restoreHistory(string $domainName, string $historyId): void
+    {
+        $encoded = rawurlencode(strtolower(rtrim(trim($domainName), '.')));
+        $id = rawurlencode($historyId);
+        $this->request('POST', "/dns/{$encoded}/history/{$id}/restore");
+    }
+
+    /**
+     * Compare two lists of record sets, for example the current records and a
+     * history version, to show what a restore would change.
+     *
+     * Record sets are matched by name (case and trailing dot ignored) and type.
+     * A set is changed when its TTL or its values differ (value order ignored).
+     * Results are sorted by name and type.
+     *
+     * @param array<DNSRecord|array<string, mixed>> $before
+     * @param array<DNSRecord|array<string, mixed>> $after
+     * @return RecordDiff
+     */
+    public static function diffRecords(array $before, array $after): RecordDiff
+    {
+        $index = function (array $list): array {
+            $sets = [];
+            foreach ($list as $r) {
+                $record = $r instanceof DNSRecord ? $r : DNSRecord::fromArray((array) $r);
+                $sets[self::recordSetKey($record)] = $record;
+            }
+            return $sets;
+        };
+        $a = $index($before);
+        $b = $index($after);
+
+        $added = [];
+        $changed = [];
+        foreach ($b as $key => $record) {
+            if (!isset($a[$key])) {
+                $added[$key] = $record;
+            } elseif (!self::sameRecordSet($a[$key], $record)) {
+                $changed[$key] = new RecordSetChange($a[$key], $record);
+            }
+        }
+        $removed = array_diff_key($a, $b);
+
+        ksort($added, SORT_STRING);
+        ksort($removed, SORT_STRING);
+        ksort($changed, SORT_STRING);
+
+        return new RecordDiff(array_values($added), array_values($removed), array_values($changed));
+    }
+
+    private static function recordSetKey(DNSRecord $record): string
+    {
+        return rtrim(strtolower(trim($record->name)), '.') . '. ' . strtoupper(trim($record->getTypeString()));
+    }
+
+    private static function sameRecordSet(DNSRecord $a, DNSRecord $b): bool
+    {
+        if ($a->ttl !== $b->ttl) {
+            return false;
+        }
+        $va = array_map('strval', array_values($a->records));
+        $vb = array_map('strval', array_values($b->records));
+        sort($va, SORT_STRING);
+        sort($vb, SORT_STRING);
+        return $va === $vb;
     }
 
     // -------------------------------------------------------------------------
