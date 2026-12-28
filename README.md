@@ -69,6 +69,40 @@ $client->removeRecord(
 );
 ```
 
+## Changing Individual Records
+
+`patchRecords()` creates, modifies and deletes record sets in one request. All changes are
+applied, or none. Record sets you don't name are left alone, so unlike the
+helpers above it never sends the whole zone back.
+
+```php
+use OnlyDNS\Models\DNSRecordChange;
+use OnlyDNS\Models\RecordAction;
+use OnlyDNS\Models\RecordType;
+
+$client->patchRecords('example.com', [
+    new DNSRecordChange(RecordAction::CREATE, 'api.example.com.', RecordType::A, ttl: 300, records: ['192.0.2.1']),
+    new DNSRecordChange(RecordAction::MODIFY, 'www.example.com.', RecordType::A, ttl: 60),
+    new DNSRecordChange(RecordAction::DELETE, 'old.example.com.', RecordType::CNAME),
+]);
+```
+
+- **create** needs a TTL and records; the record set must not exist yet.
+- **modify** takes a TTL, records or both; what you leave out keeps its value.
+  Records replace *all* values of the record set.
+- **delete** removes the whole record set and takes no TTL or records. To remove
+  one value, use modify with the values to keep.
+- Deletes are applied first, so a `CNAME` can be replaced by an `A` record in
+  one call. Each name and type can be used once per call.
+- Names must be full host names (`www.example.com.`).
+
+| Status | Error | Meaning |
+|---|---|---|
+| 400 | `ValidationException` | Invalid change, for example a name outside the zone, or the record contents were refused |
+| 403 | `ApiException` | The token lacks the `records:write` scope, the account is suspended, or the package's record limit would be exceeded |
+| 404 | `NotFoundException` | Domain not found, or a record set to modify or delete does not exist |
+| 409 | `ApiException` | A record set to create already exists, or conflicts with an `A`, `URL` or `PROXY` record of the same name |
+
 ## TSIG Key Management
 
 ```php

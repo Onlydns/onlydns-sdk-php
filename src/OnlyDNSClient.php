@@ -11,6 +11,7 @@ use OnlyDNS\Exceptions\OnlyDNSException;
 use OnlyDNS\Exceptions\ValidationException;
 use OnlyDNS\Models\DNSHistoryPoint;
 use OnlyDNS\Models\DNSRecord;
+use OnlyDNS\Models\DNSRecordChange;
 use OnlyDNS\Models\DNSSECStatus;
 use OnlyDNS\Models\DomainTsigPermissions;
 use OnlyDNS\Models\RecordDiff;
@@ -31,7 +32,7 @@ use OnlyDNS\Models\TsigKey;
 
 class OnlyDNSClient
 {
-    public const VERSION = '1.2.0';
+    public const VERSION = '1.3.0';
     public const DEFAULT_BASE_URL = 'https://api.onlydns.com/v1';
 
     private readonly string $apiToken;
@@ -218,6 +219,28 @@ class OnlyDNSClient
 
         $encoded = rawurlencode($domainName);
         $this->request('PUT', "/dns/$encoded/records", [], $payload);
+    }
+
+    /**
+     * Create, modify and delete individual record sets. All changes are applied, or
+     * none; record sets that are not named are left alone. Requires the records:write scope.
+     *
+     * Throws NotFoundException when a record set to modify or delete does not exist, and
+     * ApiException with status 409 when a record set to create already exists.
+     *
+     * @param string $domainName
+     * @param array<DNSRecordChange|array<string, mixed>> $changes
+     * @return void
+     */
+    public function patchRecords(string $domainName, array $changes): void
+    {
+        $payload = array_map(
+            fn($change) => $change instanceof DNSRecordChange ? $change->toArray() : (array) $change,
+            array_values($changes)
+        );
+
+        $encoded = rawurlencode($domainName);
+        $this->request('PATCH', "/dns/$encoded/records", [], $payload);
     }
 
     // -------------------------------------------------------------------------
