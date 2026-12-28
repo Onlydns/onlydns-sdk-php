@@ -16,6 +16,8 @@ require_once __DIR__ . '/../src/Models/DNSSECKeyDigestType.php';
 require_once __DIR__ . '/../src/Models/DNSSECDsKey.php';
 require_once __DIR__ . '/../src/Models/DNSSECStatus.php';
 require_once __DIR__ . '/../src/Models/DNSRecord.php';
+require_once __DIR__ . '/../src/Models/RecordAction.php';
+require_once __DIR__ . '/../src/Models/DNSRecordChange.php';
 require_once __DIR__ . '/../src/Models/TsigKey.php';
 require_once __DIR__ . '/../src/Models/DomainTsigPermissions.php';
 require_once __DIR__ . '/../src/Models/StatsStep.php';
@@ -36,9 +38,11 @@ require_once __DIR__ . '/../src/OnlyDNSClient.php';
 use OnlyDNS\Exceptions\AuthenticationException;
 use OnlyDNS\Models\DNSHistoryPoint;
 use OnlyDNS\Models\DNSRecord;
+use OnlyDNS\Models\DNSRecordChange;
 use OnlyDNS\Models\DNSSECKeyAlgorithm;
 use OnlyDNS\Models\DNSSECKeyDigestType;
 use OnlyDNS\Models\DNSSECStatus;
+use OnlyDNS\Models\RecordAction;
 use OnlyDNS\Models\RecordType;
 use OnlyDNS\Models\StatsCountryPoint;
 use OnlyDNS\Models\StatsCountryRow;
@@ -112,7 +116,7 @@ function runTests(): void
     $client->queueResponse([
         ['name' => 'mail', 'type' => 'A', 'ttl' => 300, 'records' => ['192.0.2.1']],
     ]);
-    // PUT response
+    // PATCH response
     $client->queueResponse(null);
 
     $updated = $client->addRecord('example.com', 'mail', RecordType::A, '192.0.2.2', 600);
@@ -512,6 +516,45 @@ function runTests(): void
     assert($diff->toArray()['added'][0]['type'] === 'AAAA');
 
     echo "  [OK] Zone history operations\n";
+
+    // Test patchRecords
+    $client = new MockOnlyDNSClient('test_token');
+    $client->patchRecords('example.com', [
+        new DNSRecordChange(RecordAction::CREATE, 'api.example.com.', RecordType::A, 300, ['192.0.2.1']),
+        new DNSRecordChange(RecordAction::MODIFY, 'www.example.com.', 'A', ttl: 0),
+        ['action' => 'delete', 'name' => 'old.example.com.', 'type' => 'CNAME'],
+    ]);
+    $request = $client->recordedRequests[0];
+    assert($request['method'] === 'PATCH');
+    assert($request['path'] === '/dns/example.com/records');
+    assert($request['body'] === [
+        ['action' => 'create', 'name' => 'api.example.com.', 'type' => 'A', 'ttl' => 300, 'records' => ['192.0.2.1']],
+        ['action' => 'modify', 'name' => 'www.example.com.', 'type' => 'A', 'ttl' => 0],
+        ['action' => 'delete', 'name' => 'old.example.com.', 'type' => 'CNAME'],
+    ]);
+    // add, update and remove helpers change only the record sets concerned
+    $sent = function (callable $run): array {
+        $client = new MockOnlyDNSClient('test_token');
+        $client->queueResponse([
+            ['name' => 'www.example.com.', 'type' => 'A', 'ttl' => 300, 'records' => ['192.0.2.1']],
+            ['name' => 'www.example.com.', 'type' => 'TXT', 'ttl' => 300, 'records' => ['"x"']],
+            ['name' => 'other.example.com.', 'type' => 'A', 'ttl' => 300, 'records' => ['192.0.2.9']],
+        ]);
+        $count = count($run($client));
+        assert(($client->recordedRequests[1]['method'] ?? 'PATCH') === 'PATCH');
+        return [$client->recordedRequests[1]['body'] ?? null, $count];
+    };
+    $www = ['name' => 'www.example.com.', 'type' => 'A'];
+    $new = ['name' => 'new.example.com.', 'type' => 'A'];
+    $five = ['records' => ['192.0.2.5']];
+    assert($sent(fn($c) => $c->addRecord('example.com', 'new', 'A', '192.0.2.5')) === [[['action' => 'create'] + $new + ['ttl' => 300] + $five], 4]);
+    assert($sent(fn($c) => $c->addRecord('example.com', 'www', 'A', '192.0.2.5', 60)) === [[['action' => 'modify'] + $www + ['ttl' => 60, 'records' => ['192.0.2.1', '192.0.2.5']]], 3]);
+    assert($sent(fn($c) => $c->updateRecord('example.com', 'www', 'A', '192.0.2.5')) === [[['action' => 'modify'] + $www + $five], 3]);
+    assert($sent(fn($c) => $c->updateRecord('example.com', 'new', 'A', '192.0.2.5')) === [[['action' => 'create'] + $new + ['ttl' => 300] + $five], 4]);
+    assert($sent(fn($c) => $c->removeRecord('example.com', 'www')) === [[['action' => 'delete'] + $www, ['action' => 'delete', 'name' => 'www.example.com.', 'type' => 'TXT']], 1]);
+    assert($sent(fn($c) => $c->removeRecord('example.com', 'www', 'A', '192.0.2.1')) === [[['action' => 'delete'] + $www], 2]);
+    assert($sent(fn($c) => $c->removeRecord('example.com', 'www', 'A', '192.0.2.77')) === [null, 3]);
+    echo "  [OK] patchRecords\n";
 
     echo "All PHP SDK tests passed successfully!\n";
 }
