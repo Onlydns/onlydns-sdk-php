@@ -14,6 +14,7 @@ use OnlyDNS\Models\DNSRecord;
 use OnlyDNS\Models\DNSRecordChange;
 use OnlyDNS\Models\DNSSECStatus;
 use OnlyDNS\Models\DomainTsigPermissions;
+use OnlyDNS\Models\RecordAction;
 use OnlyDNS\Models\RecordDiff;
 use OnlyDNS\Models\RecordSetChange;
 use OnlyDNS\Models\RecordType;
@@ -235,12 +236,56 @@ class OnlyDNSClient
     public function patchRecords(string $domainName, array $changes): void
     {
         $payload = array_map(
-            fn($change) => $change instanceof DNSRecordChange ? $change->toArray() : (array) $change,
+            function ($change) use ($domainName) {
+                $data = $change instanceof DNSRecordChange ? $change->toArray() : (array) $change;
+                if (is_string($data['name'] ?? null)) {
+                    $data['name'] = self::fullRecordName($data['name'], $domainName);
+                }
+                return $data;
+            },
             array_values($changes)
         );
 
         $encoded = rawurlencode($domainName);
         $this->request('PATCH', "/dns/$encoded/records", [], $payload);
+    }
+
+    /**
+     * Complete a relative name ("www", "@") to a full host name in the domain. Names that are empty,
+     * or end with a dot but are outside the domain, are left for the API to refuse.
+     */
+    private static function fullRecordName(string $name, string $domainName): string
+    {
+        $domain = strtolower(rtrim(trim($domainName), '.'));
+        $trimmed = strtolower(trim($name));
+        $clean = rtrim($trimmed, '.');
+        if ($trimmed === '@') {
+            return "$domain.";
+        }
+        if ($clean === $domain || str_ends_with($clean, ".$domain")) {
+            return "$clean.";
+        }
+        if ($trimmed === '' || str_ends_with($trimmed, '.')) {
+            return $trimmed;
+        }
+        return "$clean.$domain.";
+    }
+
+    /**
+     * @param array<DNSRecord> $records
+     */
+    private static function findRecordSet(array $records, string $domainName, string $name, string $type): ?DNSRecord
+    {
+        $fullName = self::fullRecordName($name, $domainName);
+        foreach ($records as $record) {
+            if (
+                self::fullRecordName($record->name, $domainName) === $fullName &&
+                strcasecmp($record->getTypeString(), $type) === 0
+            ) {
+                return $record;
+            }
+        }
+        return null;
     }
 
     // -------------------------------------------------------------------------
@@ -400,34 +445,31 @@ class OnlyDNSClient
         $values = is_array($records) ? array_values($records) : [(string) $records];
 
         $currentRecords = $this->getRecords($domainName);
-        $found = false;
+        $record = self::findRecordSet($currentRecords, $domainName, $name, $typeStr);
 
-        foreach ($currentRecords as $record) {
-            if (
-                strcasecmp($record->name, $name) === 0 &&
-                strcasecmp($record->getTypeString(), $typeStr) === 0
-            ) {
-                foreach ($values as $val) {
-                    if (!in_array($val, $record->records, true)) {
-                        $record->records[] = $val;
-                    }
-                }
-                $record->ttl = $ttl;
-                $found = true;
-                break;
-            }
-        }
-
-        if (!$found) {
-            $currentRecords[] = new DNSRecord(
-                name: $name,
+        if ($record === null) {
+            $record = new DNSRecord(
+                name: self::fullRecordName($name, $domainName),
                 type: RecordType::tryFrom($typeStr) ?? $typeStr,
                 ttl: $ttl,
                 records: $values
             );
+            $this->patchRecords($domainName, [
+                new DNSRecordChange(RecordAction::CREATE, $record->name, $record->type, $record->ttl, $values),
+            ]);
+            $currentRecords[] = $record;
+            return $currentRecords;
         }
 
-        $this->replaceRecords($domainName, $currentRecords);
+        foreach ($values as $val) {
+            if (!in_array($val, $record->records, true)) {
+                $record->records[] = $val;
+            }
+        }
+        $record->ttl = $ttl;
+        $this->patchRecords($domainName, [
+            new DNSRecordChange(RecordAction::MODIFY, $record->name, $record->type, $ttl, $record->records),
+        ]);
         return $currentRecords;
     }
 
@@ -449,31 +491,33 @@ class OnlyDNSClient
         $typeStr = $type !== null
             ? strtoupper($type instanceof RecordType ? $type->value : (string) $type)
             : null;
+        $fullName = self::fullRecordName($name, $domainName);
 
-        $currentRecords = $this->getRecords($domainName);
         $updated = [];
-
-        foreach ($currentRecords as $record) {
-            $nameMatches = strcasecmp($record->name, $name) === 0;
+        $changes = [];
+        foreach ($this->getRecords($domainName) as $record) {
+            $nameMatches = self::fullRecordName($record->name, $domainName) === $fullName;
             $typeMatches = $typeStr === null || strcasecmp($record->getTypeString(), $typeStr) === 0;
-
-            if ($nameMatches && $typeMatches) {
-                if ($value !== null) {
-                    $record->records = array_values(array_filter(
-                        $record->records,
-                        fn($v) => $v !== $value
-                    ));
-                    if (!empty($record->records)) {
-                        $updated[] = $record;
-                    }
-                }
-                // If value is null, record is discarded
-            } else {
+            if (!$nameMatches || !$typeMatches || ($value !== null && !in_array($value, $record->records, true))) {
                 $updated[] = $record;
+                continue;
             }
+
+            $remaining = $value === null
+                ? []
+                : array_values(array_filter($record->records, fn($v) => $v !== $value));
+            if ($remaining === []) {
+                $changes[] = new DNSRecordChange(RecordAction::DELETE, $record->name, $record->type);
+                continue;
+            }
+            $record->records = $remaining;
+            $changes[] = new DNSRecordChange(RecordAction::MODIFY, $record->name, $record->type, records: $remaining);
+            $updated[] = $record;
         }
 
-        $this->replaceRecords($domainName, $updated);
+        if ($changes !== []) {
+            $this->patchRecords($domainName, $changes);
+        }
         return $updated;
     }
 
@@ -498,32 +542,27 @@ class OnlyDNSClient
         $values = is_array($records) ? array_values($records) : [(string) $records];
 
         $currentRecords = $this->getRecords($domainName);
-        $found = false;
+        $record = self::findRecordSet($currentRecords, $domainName, $name, $typeStr);
 
-        foreach ($currentRecords as $record) {
-            if (
-                strcasecmp($record->name, $name) === 0 &&
-                strcasecmp($record->getTypeString(), $typeStr) === 0
-            ) {
-                $record->records = $values;
-                if ($ttl !== null) {
-                    $record->ttl = $ttl;
-                }
-                $found = true;
-                break;
-            }
-        }
-
-        if (!$found) {
-            $currentRecords[] = new DNSRecord(
-                name: $name,
+        if ($record === null) {
+            $record = new DNSRecord(
+                name: self::fullRecordName($name, $domainName),
                 type: RecordType::tryFrom($typeStr) ?? $typeStr,
                 ttl: $ttl ?? 300,
                 records: $values
             );
+            $this->patchRecords($domainName, [
+                new DNSRecordChange(RecordAction::CREATE, $record->name, $record->type, $record->ttl, $values),
+            ]);
+            $currentRecords[] = $record;
+            return $currentRecords;
         }
 
-        $this->replaceRecords($domainName, $currentRecords);
+        $record->records = $values;
+        $record->ttl = $ttl ?? $record->ttl;
+        $this->patchRecords($domainName, [
+            new DNSRecordChange(RecordAction::MODIFY, $record->name, $record->type, $ttl, $values),
+        ]);
         return $currentRecords;
     }
 

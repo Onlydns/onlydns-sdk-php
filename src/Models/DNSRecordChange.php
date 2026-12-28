@@ -11,7 +11,7 @@ readonly class DNSRecordChange
 {
     /**
      * @param RecordAction $action
-     * @param string $name Full host name, e.g. "www.example.com."
+     * @param string $name Relative ("www", "@" for the domain itself) or full ("www.example.com.")
      * @param RecordType|string $type
      * @param int|null $ttl Required for create, optional for modify (null keeps the TTL), not allowed for delete
      * @param array<string>|null $records All values of the record set. Required for create, optional for
